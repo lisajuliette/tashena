@@ -33,6 +33,12 @@ function readDomTheme(): Theme {
   return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
 }
 
+/** Must match HeroRenderer WAVE_MS / WAVE_MS_REDUCED. */
+const THEME_REVEAL_MS = 1300;
+const THEME_REVEAL_REDUCED_MS = 400;
+/** Fade out/in around the wordmark chrome swap (gradients can't interpolate). */
+const WORDMARK_FADE_MS = 100;
+
 export default function HomePage() {
   // Spec: never compute theme during SSR; seed after mount from data-theme.
   const [theme, setTheme] = useState<Theme>('light');
@@ -40,6 +46,7 @@ export default function HomePage() {
   const wrapRef = useRef<HTMLDivElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const heroRef = useRef<HeroCanvasHandle>(null);
+  const themeTimersRef = useRef<number[]>([]);
   const nogl = useNoGl();
   const reducedMotion = useReducedMotion();
 
@@ -52,15 +59,68 @@ export default function HomePage() {
     heroRef.current?.renderer()?.setReducedMotion(reducedMotion);
   }, [reducedMotion]);
 
-  const applyTheme = useCallback((next: Theme, withReveal: boolean) => {
-    document.documentElement.dataset.theme = next;
-    setTheme(next);
-    if (withReveal) {
-      heroRef.current
-        ?.renderer()
-        ?.setTheme(next === 'dark', toggleRef.current);
-    }
+  const clearThemeTimers = useCallback(() => {
+    for (const id of themeTimersRef.current) window.clearTimeout(id);
+    themeTimersRef.current = [];
   }, []);
+
+  useEffect(() => () => clearThemeTimers(), [clearThemeTimers]);
+
+  const applyTheme = useCallback(
+    (next: Theme, withReveal: boolean) => {
+      setTheme(next);
+      clearThemeTimers();
+
+      const wm = wrapRef.current?.querySelector('.wm');
+      wm?.classList.remove('wm-swap');
+
+      if (withReveal) {
+        // WebGL reveal starts immediately. DOM theme (wordmark chrome + UI
+        // colours) waits half the reveal, then the wordmark fades out, swaps,
+        // and fades in — gradients can't ease, so opacity disguises the cut.
+        heroRef.current
+          ?.renderer()
+          ?.setTheme(next === 'dark', toggleRef.current);
+
+        const delay = Math.max(
+          0,
+          Math.round(
+            (reducedMotion ? THEME_REVEAL_REDUCED_MS : THEME_REVEAL_MS) / 2 -
+              100,
+          ),
+        );
+
+        const commitDomTheme = () => {
+          document.documentElement.dataset.theme = next;
+        };
+
+        if (reducedMotion || !wm) {
+          themeTimersRef.current.push(
+            window.setTimeout(commitDomTheme, delay),
+          );
+          return;
+        }
+
+        themeTimersRef.current.push(
+          window.setTimeout(() => {
+            wm.classList.add('wm-swap');
+            themeTimersRef.current.push(
+              window.setTimeout(() => {
+                commitDomTheme();
+                // Next frame so the browser paints new chrome at opacity 0.
+                requestAnimationFrame(() => {
+                  wm.classList.remove('wm-swap');
+                });
+              }, WORDMARK_FADE_MS),
+            );
+          }, delay),
+        );
+      } else {
+        document.documentElement.dataset.theme = next;
+      }
+    },
+    [reducedMotion, clearThemeTimers],
+  );
 
   const onToggle = useCallback(() => {
     const next: Theme = theme === 'dark' ? 'light' : 'dark';
